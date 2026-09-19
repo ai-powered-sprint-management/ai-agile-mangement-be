@@ -28,6 +28,15 @@ class MemberStatus(StrEnum):
     sprint = "In a sprint"
 
 
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True, default=uuid4)
+    username: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    role: Mapped[str] = mapped_column(String(80), nullable=False, default="Tester")
+
+
 class Project(Base):
     __tablename__ = "projects"
     id: Mapped[UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True, default=uuid4)

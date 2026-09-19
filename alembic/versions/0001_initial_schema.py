@@ -16,9 +16,9 @@ depends_on = None
 
 def upgrade() -> None:
     op.execute('CREATE EXTENSION IF NOT EXISTS "pgcrypto"')
-    priority = postgresql.ENUM("high", "medium", "low", name="story_priority")
-    status = postgresql.ENUM("todo", "progress", "review", "done", name="story_status")
-    member_status = postgresql.ENUM("available", "sprint", name="member_status")
+    priority = postgresql.ENUM("high", "medium", "low", name="story_priority", create_type=False)
+    status = postgresql.ENUM("todo", "progress", "review", "done", name="story_status", create_type=False)
+    member_status = postgresql.ENUM("available", "sprint", name="member_status", create_type=False)
     priority.create(op.get_bind(), checkfirst=True)
     status.create(op.get_bind(), checkfirst=True)
     member_status.create(op.get_bind(), checkfirst=True)

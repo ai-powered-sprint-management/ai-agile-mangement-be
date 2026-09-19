@@ -15,6 +15,8 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user_name: str
+    username: str
+    role: str
 
 
 class MemberResponse(BaseModel):
@@ -29,6 +31,7 @@ class MemberResponse(BaseModel):
 class TeamResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
+    project_id: UUID
     name: str
     short_name: str
     members: list[MemberResponse]
@@ -61,6 +64,20 @@ class ProjectResponse(BaseModel):
     code: str
     name: str
     description: str
+
+
+class TeamMemberAssignment(BaseModel):
+    project_id: UUID
+    team_id: UUID
+
+
+class TeamMemberCreate(BaseModel):
+    project_id: UUID
+    team_id: UUID
+    name: str = Field(min_length=2, max_length=120)
+    role: str = Field(min_length=2, max_length=120)
+    initials: str = Field(min_length=1, max_length=5)
+    status: MemberStatus = MemberStatus.available
 
 
 class SprintResponse(BaseModel):

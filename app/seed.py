@@ -3,11 +3,24 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth import hash_password
 from app.db import SessionLocal
-from app.models import MemberStatus, Priority, Project, Sprint, Story, StoryStatus, Team, TeamMember
+from app.models import MemberStatus, Priority, Project, Sprint, Story, StoryStatus, Team, TeamMember, User
 
 
 def seed_database(db: Session) -> None:
+    tester = db.scalar(select(User).where(User.username == "tester"))
+    suraj = db.scalar(select(User).where(User.username == "suraj"))
+    if not tester:
+        db.add(User(username="tester", password_hash=hash_password("tester123"), display_name="Sprint Tester", role="Tester"))
+    if not suraj:
+        db.add(User(username="suraj", password_hash=hash_password("1234"), display_name="Suraj Maurya", role="Admin"))
+    elif suraj.role != "Admin":
+        suraj.role = "Admin"
+        suraj.display_name = "Suraj Maurya"
+        suraj.password_hash = hash_password("1234")
+    if not tester or not suraj or suraj.role == "Admin":
+        db.commit()
     if db.scalar(select(Project).where(Project.code == "NSP")):
         return
     project = Project(code="NSP", name="Northstar platform", description="A focused workspace for the next generation of customer experiences.")
