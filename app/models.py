@@ -2,7 +2,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -43,7 +43,7 @@ class Project(Base):
     code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=True)
     sprints: Mapped[list["Sprint"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     teams: Mapped[list["Team"]] = relationship(back_populates="project", cascade="all, delete-orphan")
 
@@ -56,8 +56,12 @@ class Sprint(Base):
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     capacity_points: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    goal: Mapped[str] = mapped_column(String(240), nullable=False, default="Deliver the highest-value usable increment")
+    review_notes: Mapped[str | None] = mapped_column(Text)
+    retrospective_notes: Mapped[str | None] = mapped_column(Text)
     project: Mapped[Project] = relationship(back_populates="sprints")
     stories: Mapped[list["Story"]] = relationship(back_populates="sprint")
+    impediments: Mapped[list["Impediment"]] = relationship(back_populates="sprint", cascade="all, delete-orphan")
 
 
 class Team(Base):
@@ -94,5 +98,41 @@ class Story(Base):
     status: Mapped[StoryStatus] = mapped_column(SqlEnum(StoryStatus, name="story_status"), default=StoryStatus.todo, nullable=False)
     owner_initials: Mapped[str] = mapped_column(String(5), nullable=False)
     ai_signal: Mapped[str] = mapped_column(String(80), nullable=False, default="Needs review")
+    acceptance_criteria: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    done: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     sprint: Mapped[Sprint | None] = relationship(back_populates="stories")
     __table_args__ = (UniqueConstraint("project_id", "key", name="uq_stories_project_key"),)
+
+
+class Impediment(Base):
+    __tablename__ = "impediments"
+    id: Mapped[UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True, default=uuid4)
+    sprint_id: Mapped[UUID] = mapped_column(ForeignKey("sprints.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sprint: Mapped[Sprint] = relationship(back_populates="impediments")
+
+
+class KnowledgeDocument(Base):
+    __tablename__ = "knowledge_documents"
+    id: Mapped[UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    source_uri: Mapped[str | None] = mapped_column(String(500))
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=True)
+    chunks: Mapped[list["KnowledgeChunk"]] = relationship(back_populates="document", cascade="all, delete-orphan")
+    __table_args__ = (UniqueConstraint("project_id", "content_hash", name="uq_knowledge_document_hash"),)
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+    id: Mapped[UUID] = mapped_column(PgUUID(as_uuid=True), primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("knowledge_documents.id", ondelete="CASCADE"), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(JSON)
+    document: Mapped[KnowledgeDocument] = relationship(back_populates="chunks")
+    __table_args__ = (UniqueConstraint("document_id", "chunk_index", name="uq_knowledge_chunk_order"),)
