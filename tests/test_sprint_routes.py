@@ -232,6 +232,33 @@ def test_project_backlog_is_paginated_and_reports_are_project_scoped():
         engine.dispose()
 
 
+def test_sprint_impediments_support_create_update_and_delete():
+    client, _, sprint_id, engine = build_client()
+    try:
+        created = client.post(
+            f"/api/sprints/{sprint_id}/impediments",
+            json={"title": "External dependency", "description": "Waiting on API access"},
+        )
+        assert created.status_code == 201
+        impediment = created.json()
+        assert impediment["resolved"] is False
+
+        updated = client.put(
+            f"/api/impediments/{impediment['id']}",
+            json={"resolved": True, "description": "Access granted"},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["resolved"] is True
+        assert updated.json()["description"] == "Access granted"
+
+        deleted = client.delete(f"/api/impediments/{impediment['id']}")
+        assert deleted.status_code == 204
+        assert client.put(f"/api/impediments/{impediment['id']}", json={"resolved": False}).status_code == 404
+    finally:
+        client.close()
+        engine.dispose()
+
+
 def test_story_assignee_must_be_allocated_to_its_sprint():
     client, project_id, sprint_id, engine = build_client()
     test_sessions = sessionmaker(bind=engine, autoflush=False, autocommit=False)

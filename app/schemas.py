@@ -166,6 +166,17 @@ class ImpedimentResponse(BaseModel):
     resolved: bool
 
 
+class ImpedimentCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=240)
+    description: str = Field(default="", max_length=2000)
+
+
+class ImpedimentUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=240)
+    description: str | None = Field(default=None, max_length=2000)
+    resolved: bool | None = None
+
+
 class SprintResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID

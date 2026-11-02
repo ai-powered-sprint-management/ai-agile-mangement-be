@@ -19,13 +19,16 @@ from app.auth import create_access_token, verify_password
 from app.cache import invalidate_cache, read_cache, write_cache
 from app.config import get_settings
 from app.db import get_db
-from app.models import KnowledgeChunk, KnowledgeDocument, Priority, Project, Sprint, Story, StoryStatus, Team, TeamMember, User
+from app.models import Impediment, KnowledgeChunk, KnowledgeDocument, Priority, Project, Sprint, Story, StoryStatus, Team, TeamMember, User
 from app.planning import PlanningGenerationError, answer_question, calculate_resource_plan, generate_stories
 from app.rag import chunk_text, retrieve_chunks
 from app.security import current_claims, require_admin
 from app.observability import increment, snapshot, timed
 from app.schemas import (
     KnowledgeDocumentCreate,
+    ImpedimentCreate,
+    ImpedimentResponse,
+    ImpedimentUpdate,
     LoginRequest,
     LoginResponse,
     PlannedStory,
@@ -379,6 +382,50 @@ def delete_sprint(sprint_id: UUID, db: Session = Depends(get_db)) -> None:
     db.delete(sprint)
     db.commit()
     invalidate_cache("orbit:sprints:current", "orbit:stories")
+
+
+@router.post("/sprints/{sprint_id}/impediments", response_model=ImpedimentResponse, status_code=201)
+def create_impediment(
+    sprint_id: UUID,
+    payload: ImpedimentCreate,
+    db: Session = Depends(get_db),
+) -> Impediment:
+    if not db.get(Sprint, sprint_id):
+        raise HTTPException(status_code=404, detail="Sprint not found")
+    impediment = Impediment(
+        sprint_id=sprint_id,
+        title=payload.title,
+        description=payload.description,
+    )
+    db.add(impediment)
+    db.commit()
+    db.refresh(impediment)
+    return impediment
+
+
+@router.put("/impediments/{impediment_id}", response_model=ImpedimentResponse)
+def update_impediment(
+    impediment_id: UUID,
+    payload: ImpedimentUpdate,
+    db: Session = Depends(get_db),
+) -> Impediment:
+    impediment = db.get(Impediment, impediment_id)
+    if not impediment:
+        raise HTTPException(status_code=404, detail="Impediment not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(impediment, field, value)
+    db.commit()
+    db.refresh(impediment)
+    return impediment
+
+
+@router.delete("/impediments/{impediment_id}", status_code=204)
+def delete_impediment(impediment_id: UUID, db: Session = Depends(get_db)) -> None:
+    impediment = db.get(Impediment, impediment_id)
+    if not impediment:
+        raise HTTPException(status_code=404, detail="Impediment not found")
+    db.delete(impediment)
+    db.commit()
 
 
 @router.put("/sprints/{sprint_id}/resources", response_model=SprintResponse)

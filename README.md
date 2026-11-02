@@ -206,6 +206,17 @@ GET http://localhost:8000/api/health
 | POST | `/api/auth/login` | Database-backed development login |
 | GET | `/api/projects/current` | Current project |
 | GET | `/api/sprints/current` | Current sprint and stories |
+| POST | `/api/projects` | Create a project |
+| PUT | `/api/projects/{project_id}` | Update a project |
+| DELETE | `/api/projects/{project_id}` | Delete a project and its associated data |
+| GET | `/api/projects/{project_id}/sprints` | List a project's sprints |
+| POST | `/api/projects/{project_id}/sprints` | Create a sprint |
+| GET | `/api/sprints/{sprint_id}` | Retrieve a sprint with its stories and impediments |
+| PUT | `/api/sprints/{sprint_id}` | Update sprint details and ceremony notes |
+| DELETE | `/api/sprints/{sprint_id}` | Delete a sprint |
+| POST | `/api/sprints/{sprint_id}/impediments` | Record a sprint impediment |
+| PUT | `/api/impediments/{impediment_id}` | Update impediment details or resolution |
+| DELETE | `/api/impediments/{impediment_id}` | Delete an impediment |
 | GET | `/api/stories` | List stories |
 | GET | `/api/projects/{project_id}/stories` | Paginated, filterable project backlog |
 | GET | `/api/projects/{project_id}/reports` | Aggregated project delivery report |
