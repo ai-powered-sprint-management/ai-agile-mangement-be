@@ -92,6 +92,17 @@ cp .env.example .env
 
 Update `.env` if your PostgreSQL username, password, host, or port differs.
 
+Redis is optional. When available at `REDIS_URL`, it shares cached project, team, and
+story lists across backend workers. If Redis is unavailable, the API uses a short-lived
+in-process cache and continues serving requests; Redis connection attempts have a
+short timeout so a missing Redis service does not stall the API.
+
+To run Redis locally with Docker:
+
+```powershell
+docker run --name orbit-redis -p 6379:6379 -d redis:7-alpine
+```
+
 ## Run Migrations
 
 Always migrate before starting the API:
@@ -100,11 +111,26 @@ Always migrate before starting the API:
 alembic upgrade head
 ```
 
-Seed the demonstration project, sprint, stories, teams, and development users:
+Seed the demonstration portfolio, sprint knowledge, teams, and development users once,
+or whenever you explicitly want to fill missing demo records:
 
 ```bash
 python -m app.seed
 ```
+
+The repeatable seed creates ten synthetic projects in total (including Northstar), with
+20 sprints and up to 50 stories per sprint. It also indexes a project-specific knowledge
+document for every sprint, including goals, review and retrospective notes, team details,
+story status, and acceptance criteria. On a fresh database this is 200 sprints, 10,000
+stories, and 200 indexed knowledge documents. Existing records are preserved; rerunning
+the command fills missing seed data rather than deleting or replacing project data.
+Knowledge documents use the local embedding fallback, so an AI provider key is not
+required to seed them. The generated portfolio is synthetic demonstration data, not
+real customer or delivery history.
+
+The API does not run this large seed operation during startup. This keeps the server
+ready to serve requests immediately; run the seed command explicitly after migrations
+when setting up a fresh local database.
 
 Useful migration commands:
 
@@ -181,13 +207,21 @@ GET http://localhost:8000/api/health
 | GET | `/api/projects/current` | Current project |
 | GET | `/api/sprints/current` | Current sprint and stories |
 | GET | `/api/stories` | List stories |
+| GET | `/api/projects/{project_id}/stories` | Paginated, filterable project backlog |
+| GET | `/api/projects/{project_id}/reports` | Aggregated project delivery report |
 | POST | `/api/stories` | Create a story |
+| PUT | `/api/sprints/{sprint_id}/resources` | Allocate project team members to a sprint |
+| PUT | `/api/stories/{story_id}` | Update a story, including its sprint-allocated assignee |
 | GET | `/api/teams` | List teams and members |
 | GET | `/api/projects` | List projects for admin assignment |
 | POST | `/api/admin/team-members` | Admin-only team member creation |
 | DELETE | `/api/admin/team-members/{member_id}` | Admin-only team member removal |
 | POST | `/api/admin/team-members/{member_id}/assign` | Admin-only project/team assignment |
-| POST | `/api/rag/query` | RAG placeholder contract |
+| POST | `/api/rag/documents` | Admin-only knowledge-document indexing |
+| POST | `/api/rag/query` | Retrieve evidence and generate a grounded answer |
+| POST | `/api/planning/from-document` | Upload a Word business requirements document and generate a sprint/resource plan |
+| POST | `/api/planning/stories` | Add reviewed AI-proposed stories to the project backlog |
+| GET | `/api/tasks/{task_id}` | Retrieve a Celery task result |
 
 Login request:
 
@@ -197,6 +231,44 @@ POST /api/auth/login
 ```
 
 The current response contains a development token and profile fields. Replace the development token with signed JWTs, refresh tokens, and authorization policies before production use.
+
+## AI Provider Configuration
+
+The AI features use an OpenAI-compatible Chat Completions and Embeddings API. Copy `.env.example` to `.env`, then set the backend-only provider configuration:
+
+```text
+AI_API_KEY=your-provider-key
+AI_BASE_URL=https://api.openai.com/v1
+AI_CHAT_MODEL=gpt-4o-mini
+AI_EMBEDDING_MODEL=text-embedding-3-small
+```
+
+For another OpenAI-compatible provider, set `AI_BASE_URL` to its API root and choose the model IDs it supports. Never put this key in frontend variables or commit it. The uploaded business requirements and questions are sent to the configured provider for processing; get authorization before uploading confidential documents.
+
+Without an AI key, indexing uses a deterministic local fallback embedding for offline development, but generation endpoints return a clear configuration error. Existing chunks are tagged with their embedding model; re-upload documents after changing embedding providers so retrieval uses consistent vectors.
+
+Uploaded `.docx` requirements documents are stored on the backend filesystem under
+`local-storage/<project-id>/<sha256>.docx` by default. The folder is created as needed
+and excluded from version control. Set `LOCAL_STORAGE_DIR` in the backend environment
+to use a different local folder. The indexed knowledge document stores a relative
+`local-storage/...` URI, so the original upload is retained without requiring S3.
+
+## Word Requirements-to-Sprint Flow
+
+1. Sign in, open **Requirements planner**, select a project, upload a `.docx`, enter a target date, and choose sprint length.
+2. The backend extracts paragraphs and tables, indexes the document, and asks the configured model to propose independently reviewable stories with estimates, priorities, acceptance criteria, and suggested roles.
+3. The capacity estimate uses the project's latest sprint capacity, the team roster's `Available` versus `In a sprint` status, requested sprint length, and the proposed story-point total. It reports an expected date at current capacity and the number of people/role gaps implied by the target date.
+4. Review the AI proposal and approve it to add stories to the backlog. The stories remain unscheduled; the sprint allocation is a draft recommendation and is not silently applied.
+
+The estimate is indicative, not a delivery guarantee. It assumes capacity is distributed evenly across the roster and does not model leave, part-time allocation, dependencies, holidays, or velocity history. Update team availability and sprint capacity for better estimates.
+
+## Assigning Project Resources to Sprint Stories
+
+1. As an admin, open **Team management** and assign each resource to the correct project team.
+2. Open **Sprints**, choose the project and sprint, select the project members allocated to that sprint, and save the sprint resources.
+3. Expand **Sprint backlog** and choose a sprint resource in a story's **Owner** field.
+
+The API only permits sprint resources from the same project to be assigned to that sprint's stories. Removing a resource from a sprint clears their story assignments; moving a member to another project is blocked until their current sprint and story allocations are removed.
 
 ## Frontend Integration
 
@@ -238,27 +310,29 @@ npm run dev
 
 The frontend calls the backend after login for stories and teams. If the API is unavailable, it keeps the local JSON demo data so UI work can continue independently.
 
-## RAG Integration Plan
+## Retrieval-Augmented Generation
 
-`POST /api/rag/query` is currently a placeholder. The planned implementation will retrieve relevant project artifacts, sprint reports, stories, and historical planning decisions before generating an answer.
+`POST /api/rag/query` embeds the question, retrieves the top matching indexed chunks (optionally filtered by project), and asks the configured model to answer only from those sources with `[S1]`-style citations. If no evidence matches, it returns an explicit insufficient-evidence message instead of inventing an answer.
 
-The future endpoint should return:
+The response contains:
 
 ```json
 {
-  "answer": "The strongest candidates are NSP-241 and NSP-238...",
-  "responseId": "rag-response-id",
-  "confidence": "medium",
+  "answer": "The strongest candidates are NSP-241 and NSP-238... [S1]",
+  "confidence": "grounded",
   "sources": [
-    { "id": "source-1", "title": "Sprint 23 report", "type": "sprint_report" }
+    {
+      "title": "Sprint 23 report",
+      "source_uri": "sprint-23.docx",
+      "score": "0.823",
+      "excerpt": "Relevant retrieved text..."
+    }
   ],
-  "recommendations": [
-    { "storyId": "NSP-241", "reason": "Fits remaining capacity and has high priority" }
-  ]
+  "recommendations": []
 }
 ```
 
-RAG must preserve source attribution, confidence, user feedback, and human approval. It must not silently apply an AI recommendation to the sprint.
+Document chunks and provider embedding-model IDs are stored in PostgreSQL. Documents can be indexed through the admin-only `/api/rag/documents` route or by uploading a requirements document through the planner.
 
 ## Production Checklist
 

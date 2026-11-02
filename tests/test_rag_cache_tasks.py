@@ -13,6 +13,9 @@ def test_cache_fails_open_without_redis(monkeypatch):
     monkeypatch.setattr(cache, "get_cache", lambda: None)
     assert cache.read_cache("missing") is None
     cache.write_cache("key", {"value": 1})
+    assert cache.read_cache("key") == {"value": 1}
+    cache.invalidate_cache("key")
+    assert cache.read_cache("key") is None
 
 
 def test_worker_has_separate_retryable_task_contract():

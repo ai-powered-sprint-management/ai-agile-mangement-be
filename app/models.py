@@ -2,7 +2,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, Boolean, Column, Date, DateTime, ForeignKey, Integer, String, Table, Text, UniqueConstraint, func
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -26,6 +26,14 @@ class StoryStatus(StrEnum):
 class MemberStatus(StrEnum):
     available = "Available"
     sprint = "In a sprint"
+
+
+sprint_team_members = Table(
+    "sprint_team_members",
+    Base.metadata,
+    Column("sprint_id", PgUUID(as_uuid=True), ForeignKey("sprints.id", ondelete="CASCADE"), primary_key=True),
+    Column("member_id", PgUUID(as_uuid=True), ForeignKey("team_members.id", ondelete="CASCADE"), primary_key=True),
+)
 
 
 class User(Base):
@@ -61,6 +69,10 @@ class Sprint(Base):
     retrospective_notes: Mapped[str | None] = mapped_column(Text)
     project: Mapped[Project] = relationship(back_populates="sprints")
     stories: Mapped[list["Story"]] = relationship(back_populates="sprint")
+    team_members: Mapped[list["TeamMember"]] = relationship(
+        secondary=sprint_team_members,
+        back_populates="sprints",
+    )
     impediments: Mapped[list["Impediment"]] = relationship(back_populates="sprint", cascade="all, delete-orphan")
 
 
@@ -83,6 +95,11 @@ class TeamMember(Base):
     initials: Mapped[str] = mapped_column(String(5), nullable=False)
     status: Mapped[MemberStatus] = mapped_column(SqlEnum(MemberStatus, name="member_status"), default=MemberStatus.available, nullable=False)
     team: Mapped[Team] = relationship(back_populates="members")
+    sprints: Mapped[list[Sprint]] = relationship(
+        secondary=sprint_team_members,
+        back_populates="team_members",
+    )
+    stories: Mapped[list["Story"]] = relationship(back_populates="assignee")
 
 
 class Story(Base):
@@ -97,10 +114,12 @@ class Story(Base):
     points: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     status: Mapped[StoryStatus] = mapped_column(SqlEnum(StoryStatus, name="story_status"), default=StoryStatus.todo, nullable=False)
     owner_initials: Mapped[str] = mapped_column(String(5), nullable=False)
+    assigned_member_id: Mapped[UUID | None] = mapped_column(ForeignKey("team_members.id", ondelete="SET NULL"))
     ai_signal: Mapped[str] = mapped_column(String(80), nullable=False, default="Needs review")
     acceptance_criteria: Mapped[str] = mapped_column(Text, nullable=False, default="")
     done: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     sprint: Mapped[Sprint | None] = relationship(back_populates="stories")
+    assignee: Mapped[TeamMember | None] = relationship(back_populates="stories")
     __table_args__ = (UniqueConstraint("project_id", "key", name="uq_stories_project_key"),)
 
 
@@ -134,5 +153,6 @@ class KnowledgeChunk(Base):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float] | None] = mapped_column(JSON)
+    embedding_model: Mapped[str] = mapped_column(String(100), nullable=False, default="local-hash-128")
     document: Mapped[KnowledgeDocument] = relationship(back_populates="chunks")
     __table_args__ = (UniqueConstraint("document_id", "chunk_index", name="uq_knowledge_chunk_order"),)

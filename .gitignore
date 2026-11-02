@@ -57,3 +57,7 @@ Thumbs.db
 
 # Local Alembic/runtime artifacts
 alembic.log
+
+# Locally uploaded documents
+local-storage/*
+!local-storage/.gitkeep
