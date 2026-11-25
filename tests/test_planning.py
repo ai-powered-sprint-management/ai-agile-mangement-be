@@ -171,6 +171,60 @@ def test_embeddings_use_local_fallback_when_provider_key_is_missing(monkeypatch)
     assert len(vectors[0]) == 128
 
 
+def test_embeddings_can_use_local_fallback_with_provider_key(monkeypatch):
+    monkeypatch.setattr(
+        ai_provider,
+        "get_settings",
+        lambda: SimpleNamespace(
+            ai_api_key="gemini-test-key",
+            ai_embedding_model="local-hash-128",
+        ),
+    )
+    monkeypatch.setattr(
+        ai_provider,
+        "_post",
+        lambda *args, **kwargs: pytest.fail("Local embeddings must not call the provider"),
+    )
+
+    vectors, model = ai_provider.embed_texts(["A sprint requirement"])
+
+    assert model == "local-hash-128"
+    assert len(vectors[0]) == 128
+
+
+def test_chat_completion_uses_configured_gemini_endpoint(monkeypatch):
+    settings = SimpleNamespace(
+        ai_api_key="gemini-test-key",
+        ai_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        ai_chat_model="gemini-3.1-flash-lite",
+    )
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append((request, timeout))
+        return BytesIO(
+            b'{"choices":[{"message":{"content":"generated plan"}}]}'
+        )
+
+    monkeypatch.setattr(ai_provider, "get_settings", lambda: settings)
+    monkeypatch.setattr(ai_provider, "urlopen", fake_urlopen)
+
+    answer = ai_provider.complete_chat(
+        [{"role": "user", "content": "Create a plan"}],
+        json_mode=True,
+    )
+
+    request, timeout = requests[0]
+    request_payload = json.loads(request.data)
+    assert answer == "generated plan"
+    assert request.full_url == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+    assert request_payload["model"] == "gemini-3.1-flash-lite"
+    assert request_payload["response_format"] == {"type": "json_object"}
+    assert timeout == 60
+
+
 def test_provider_explains_missing_api_key(monkeypatch):
     monkeypatch.setattr(
         ai_provider,

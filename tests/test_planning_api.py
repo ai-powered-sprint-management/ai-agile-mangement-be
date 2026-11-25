@@ -26,6 +26,8 @@ class FakeDB:
         self.project_id = project_id
         self.added = []
         self.rag_results = []
+        self.document = None
+        self.flush_count = 0
 
     def get(self, model, identifier):
         if model is Project and identifier == self.project_id:
@@ -34,7 +36,7 @@ class FakeDB:
 
     def scalar(self, statement):
         if "knowledge_documents" in str(statement):
-            return None
+            return self.document
         return SimpleNamespace(id=uuid4(), capacity_points=21)
 
     def scalars(self, statement):
@@ -51,6 +53,9 @@ class FakeDB:
 
     def commit(self):
         return None
+
+    def flush(self):
+        self.flush_count += 1
 
     def refresh(self, item):
         if getattr(item, "id", None) is None:
@@ -138,6 +143,74 @@ def test_upload_word_document_returns_stories_and_resource_plan(monkeypatch, tmp
     stored_file = tmp_path / str(project_id) / f"{db.added[0].content_hash}.docx"
     assert stored_file.read_bytes() == payload
     assert db.added[0].source_uri == f"local-storage/{project_id}/{stored_file.name}"
+
+
+def test_reupload_replaces_existing_document_chunks_before_inserting(monkeypatch, tmp_path):
+    project_id = uuid4()
+    db = FakeDB(project_id)
+    db.document = SimpleNamespace(
+        id=uuid4(),
+        chunks=[SimpleNamespace(chunk_index=0, content="Old indexed chunk")],
+        source_type="business_requirements",
+        title="requirements.docx",
+        source_uri=None,
+        content_hash="existing-hash",
+    )
+    monkeypatch.setattr(
+        api,
+        "get_settings",
+        lambda: SimpleNamespace(
+            max_requirement_file_bytes=10 * 1024 * 1024,
+            local_storage_dir=tmp_path,
+        ),
+    )
+    monkeypatch.setattr(
+        api,
+        "embed_texts",
+        lambda chunks: ([[0.0, 1.0] for _ in chunks], "test-embedding"),
+    )
+    monkeypatch.setattr(
+        api,
+        "retrieve_chunks",
+        lambda *args: [],
+    )
+    monkeypatch.setattr(
+        api,
+        "generate_stories",
+        lambda *args: [
+            PlannedStory(
+                title="Track a service request",
+                story_type="Feature",
+                priority="High",
+                points=5,
+                acceptance_criteria="The customer can view request status.",
+                suggested_role="Backend Developer",
+            )
+        ],
+    )
+    monkeypatch.setattr(api, "invalidate_cache", lambda *args: None)
+
+    with build_test_client(db) as client:
+        response = client.post(
+            "/api/planning/from-document",
+            data={
+                "project_id": str(project_id),
+                "due_date": "2099-12-31",
+                "sprint_length_days": "14",
+            },
+            files={
+                "file": (
+                    "requirements.docx",
+                    make_docx(),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert db.flush_count == 1
+    assert db.document.chunks
+    assert db.document.chunks[0].content != "Old indexed chunk"
 
 
 def test_upload_rejects_non_word_files():

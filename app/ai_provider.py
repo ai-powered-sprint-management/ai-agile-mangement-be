@@ -58,10 +58,10 @@ def complete_chat(messages: list[dict[str, str]], json_mode: bool = False) -> st
 
 def embed_texts(texts: list[str]) -> tuple[list[list[float]], str]:
     settings = get_settings()
-    if not settings.ai_api_key:
-        from app.rag import local_embed_text
+    if not settings.ai_api_key or settings.ai_embedding_model == "local-hash-128":
+        from app.rag import LOCAL_EMBEDDING_MODEL, local_embed_text
 
-        return [local_embed_text(text) for text in texts], "local-hash-128"
+        return [local_embed_text(text) for text in texts], LOCAL_EMBEDDING_MODEL
 
     result = _post(
         "embeddings",

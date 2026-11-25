@@ -256,7 +256,18 @@ AI_EMBEDDING_MODEL=text-embedding-3-small
 
 For another OpenAI-compatible provider, set `AI_BASE_URL` to its API root and choose the model IDs it supports. Never put this key in frontend variables or commit it. The uploaded business requirements and questions are sent to the configured provider for processing; get authorization before uploading confidential documents.
 
-Without an AI key, indexing uses a deterministic local fallback embedding for offline development, but generation endpoints return a clear configuration error. Existing chunks are tagged with their embedding model; re-upload documents after changing embedding providers so retrieval uses consistent vectors.
+For a Google AI Studio key, use Gemini's OpenAI-compatible endpoint. To keep embeddings local (and avoid requiring a compatible embedding API), set:
+
+```text
+AI_API_KEY=your-google-ai-studio-key
+AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+AI_CHAT_MODEL=gemini-3.1-flash-lite
+AI_EMBEDDING_MODEL=local-hash-128
+```
+
+Create a key in [Google AI Studio](https://aistudio.google.com/apikey), then restart the backend after editing `.env`. Free-tier availability and request limits depend on Google's current model access and account policies. Google states that content submitted through the free tier may be used to improve its products; do not send confidential requirements unless you are authorized to do so.
+
+When `AI_EMBEDDING_MODEL=local-hash-128`, indexing and retrieval use deterministic local embeddings even when `AI_API_KEY` is configured. Without an AI key, indexing also uses local embeddings, but generation endpoints return a clear configuration error. Existing chunks are tagged with their embedding model; re-upload documents after changing embedding providers so retrieval uses consistent vectors.
 
 Uploaded `.docx` requirements documents are stored on the backend filesystem under
 `local-storage/<project-id>/<sha256>.docx` by default. The folder is created as needed

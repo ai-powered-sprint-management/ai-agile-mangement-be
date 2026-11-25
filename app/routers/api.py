@@ -70,6 +70,16 @@ def extract_docx_requirements(content: bytes) -> str:
     return "\n".join(paragraphs + table_rows)
 
 
+def replace_document_chunks(
+    db: Session,
+    document: KnowledgeDocument,
+    chunks: list[KnowledgeChunk],
+) -> None:
+    document.chunks.clear()
+    db.flush()
+    document.chunks = chunks
+
+
 def store_requirement_file(
     content: bytes,
     storage_dir: Path,
@@ -671,13 +681,16 @@ def index_document(payload: KnowledgeDocumentCreate, db: Session = Depends(get_d
         document.source_type = payload.source_type
         document.title = payload.title
         document.source_uri = payload.source_uri
-        document.chunks.clear()
     else:
         document = KnowledgeDocument(project_id=payload.project_id, source_type=payload.source_type, title=payload.title, source_uri=payload.source_uri, content_hash=payload.content_hash)
-    document.chunks = [
+    chunks = [
         KnowledgeChunk(chunk_index=index, content=chunk, embedding=vector, embedding_model=embedding_model)
         for index, (chunk, vector) in enumerate(zip(payload.chunks, vectors))
     ]
+    if document.id is not None:
+        replace_document_chunks(db, document, chunks)
+    else:
+        document.chunks = chunks
     db.add(document)
     db.commit()
     db.refresh(document)
@@ -759,7 +772,6 @@ async def plan_from_document(
             document.title = title
             document.source_type = "business_requirements"
             document.source_uri = source_uri
-            document.chunks.clear()
         else:
             document = KnowledgeDocument(
                 project_id=project_id,
@@ -768,10 +780,14 @@ async def plan_from_document(
                 source_uri=source_uri,
                 content_hash=content_hash,
             )
-        document.chunks = [
+        document_chunks = [
             KnowledgeChunk(chunk_index=index, content=chunk, embedding=vector, embedding_model=embedding_model)
             for index, (chunk, vector) in enumerate(zip(chunks, vectors))
         ]
+        if document.id is not None:
+            replace_document_chunks(db, document, document_chunks)
+        else:
+            document.chunks = document_chunks
         db.add(document)
         db.commit()
         db.refresh(document)
