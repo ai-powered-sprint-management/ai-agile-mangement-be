@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -100,6 +100,39 @@ def test_current_sprint_defaults_to_northstar_not_global_latest():
         engine.dispose()
 
 
+def test_current_sprint_prefers_active_sprint_over_future_and_old_sprints():
+    client, project_id, _, engine = build_client()
+    try:
+        with Session(engine) as db:
+            active_start = date.today() - timedelta(days=2)
+            active = Sprint(
+                project_id=project_id,
+                name="Active Sprint",
+                start_date=active_start,
+                end_date=active_start + timedelta(days=13),
+                capacity_points=40,
+                goal="Active delivery",
+            )
+            future_start = date.today() + timedelta(days=30)
+            future = Sprint(
+                project_id=project_id,
+                name="Future Sprint",
+                start_date=future_start,
+                end_date=future_start + timedelta(days=13),
+                capacity_points=40,
+                goal="Upcoming delivery",
+            )
+            db.add_all([active, future])
+            db.commit()
+
+        response = client.get(f"/api/sprints/current?project_id={project_id}")
+        assert response.status_code == 200
+        assert response.json()["name"] == "Active Sprint"
+    finally:
+        client.close()
+        engine.dispose()
+
+
 def test_project_sprint_browsing_returns_sprints_and_stories():
     client, project_id, sprint_id, engine = build_client()
     try:
@@ -172,6 +205,7 @@ def test_project_sprint_story_crud_endpoints_work():
         )
         assert update_story.status_code == 200
         assert update_story.json()["status"] == "Done"
+        assert update_story.json()["done"] is True
 
         update_sprint = client.put(
             f"/api/sprints/{sprint_uuid}",
@@ -226,6 +260,22 @@ def test_project_backlog_is_paginated_and_reports_are_project_scoped():
         assert report["planned_points"] == 9
         assert report["completed_points"] == 0
         assert report["recent_sprints"][0]["story_count"] == 3
+
+        with Session(engine) as db:
+            future_start = date.today() + timedelta(days=30)
+            db.add(
+                Sprint(
+                    project_id=project_id,
+                    name="Future Sprint",
+                    start_date=future_start,
+                    end_date=future_start + timedelta(days=13),
+                    capacity_points=40,
+                    goal="Upcoming delivery",
+                )
+            )
+            db.commit()
+        report = client.get(f"/api/projects/{project_id}/reports").json()
+        assert all(item["name"] != "Future Sprint" for item in report["recent_sprints"])
         assert client.get(f"/api/projects/{uuid4()}/reports").status_code == 404
     finally:
         client.close()

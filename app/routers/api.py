@@ -174,6 +174,7 @@ def delete_project(project_id: UUID, db: Session = Depends(get_db)) -> None:
 
 @router.get("/sprints/current", response_model=SprintResponse)
 def current_sprint(project_id: UUID | None = None, db: Session = Depends(get_db)) -> Sprint:
+    today = date.today()
     statement = (
         select(Sprint)
         .options(
@@ -182,13 +183,21 @@ def current_sprint(project_id: UUID | None = None, db: Session = Depends(get_db)
             joinedload(Sprint.impediments),
             joinedload(Sprint.team_members),
         )
-        .order_by(Sprint.start_date.desc())
     )
     if project_id is None:
         project_id = db.scalar(select(Project.id).where(Project.code == "NSP"))
     if project_id is not None:
         statement = statement.where(Sprint.project_id == project_id)
-    sprint = db.scalars(statement).unique().first()
+    sprint = db.scalars(
+        statement.where(Sprint.start_date <= today, Sprint.end_date >= today)
+        .order_by(Sprint.start_date.desc())
+    ).unique().first()
+    if not sprint:
+        sprint = db.scalars(
+            statement.where(Sprint.start_date <= today).order_by(Sprint.start_date.desc())
+        ).unique().first()
+    if not sprint:
+        sprint = db.scalars(statement.order_by(Sprint.start_date.asc())).unique().first()
     if not sprint:
         raise HTTPException(status_code=404, detail="Sprint not found")
     return sprint
@@ -290,10 +299,10 @@ def project_report(project_id: UUID, db: Session = Depends(get_db)) -> dict[str,
             ),
         )
         .outerjoin(Story, Story.sprint_id == Sprint.id)
-        .where(Sprint.project_id == project_id)
+        .where(Sprint.project_id == project_id, Sprint.start_date <= date.today())
         .group_by(Sprint.id)
         .order_by(Sprint.start_date.desc())
-        .limit(5)
+        .limit(20)
     ).all()
 
     return {
@@ -556,6 +565,8 @@ def update_story(story_id: UUID, payload: StoryUpdate, db: Session = Depends(get
         story.assigned_member_id = assignee.id if assignee else None
         if assignee:
             story.owner_initials = assignee.initials
+    if "status" in data:
+        story.done = data["status"] == StoryStatus.done
     for field, value in data.items():
         setattr(story, field, value)
     db.commit()
