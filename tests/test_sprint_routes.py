@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.auth import create_access_token
 from app.db import Base, get_db
 from app.models import Priority, Project, Sprint, Story, StoryStatus, Team, TeamMember
 from app.routers.api import router
@@ -85,6 +86,235 @@ def build_client():
 
     app.dependency_overrides[get_db] = override_get_db
     return TestClient(app), northstar_id, sprint_id, engine
+
+
+def test_project_setup_creates_project_team_and_members_for_admin():
+    client, _, _, engine = build_client()
+    token = create_access_token("admin", "Admin")
+    try:
+        response = client.post(
+            "/api/projects/setup",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "code": "demo",
+                "name": "Demo Project",
+                "description": "A project created from the requirements planner.",
+                "team_name": "Delivery Team",
+                "members": [
+                    {"name": "Priya Shah", "role": "Developer"},
+                    {"name": "Arun Kumar", "role": "QA Engineer"},
+                ],
+            },
+        )
+
+        assert response.status_code == 201
+        setup = response.json()
+        assert setup["project"]["code"] == "DEMO"
+        assert setup["team"]["project_id"] == setup["project"]["id"]
+        assert setup["team"]["name"] == "Delivery Team"
+        assert [(member["name"], member["initials"]) for member in setup["team"]["members"]] == [
+            ("Priya Shah", "PS"),
+            ("Arun Kumar", "AK"),
+        ]
+        sprint_response = client.get(f"/api/sprints/current?project_id={setup['project']['id']}")
+        assert sprint_response.status_code == 200
+        assert sprint_response.json()["name"] == "Sprint 1"
+        assert sprint_response.json()["capacity_points"] == 6
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_project_setup_requires_admin_access():
+    client, _, _, engine = build_client()
+    user_token = create_access_token("member", "Developer")
+    payload = {
+        "code": "DEMO",
+        "name": "Demo Project",
+        "team_name": "Delivery Team",
+        "members": [{"name": "Priya Shah", "role": "Developer"}],
+    }
+    try:
+        assert client.post("/api/projects/setup", json=payload).status_code == 401
+        response = client.post(
+            "/api/projects/setup",
+            headers={"Authorization": f"Bearer {user_token}"},
+            json=payload,
+        )
+        assert response.status_code == 403
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_project_setup_can_add_available_member_from_existing_team():
+    client, _, _, engine = build_client()
+    token = create_access_token("admin", "Admin")
+    with Session(engine) as db:
+        source_project = db.scalar(select(Project).where(Project.code == "NSP"))
+        source_team = Team(project_id=source_project.id, name="Platform", short_name="Platform")
+        member = TeamMember(name="Sam Lee", role="Developer", initials="SL")
+        source_team.members.append(member)
+        db.add(source_team)
+        db.commit()
+        member_id = member.id
+        source_team_id = source_team.id
+
+    try:
+        response = client.post(
+            "/api/projects/setup",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "code": "TEAM",
+                "name": "Team Project",
+                "team_name": "New Delivery Team",
+                "existing_member_ids": [str(member_id)],
+            },
+        )
+
+        assert response.status_code == 201
+        setup = response.json()
+        assert len(setup["team"]["members"]) == 1
+        assert setup["team"]["members"][0]["id"] == str(member_id)
+        assert setup["team"]["members"][0]["role"] == "Developer"
+        assert setup["team"]["project_id"] == setup["project"]["id"]
+        sprint_response = client.get(f"/api/sprints/current?project_id={setup['project']['id']}")
+        assert sprint_response.json()["capacity_points"] == 3
+        teams_response = client.get("/api/teams")
+        source = next(team for team in teams_response.json() if team["id"] == str(source_team_id))
+        assert source["members"] == []
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_project_setup_rejects_existing_members_with_other_project_assignments():
+    client, _, sprint_id, engine = build_client()
+    token = create_access_token("admin", "Admin")
+    with Session(engine) as db:
+        source_project = db.scalar(select(Project).where(Project.code == "NSP"))
+        source_team = Team(project_id=source_project.id, name="Platform", short_name="Platform")
+        member = TeamMember(name="Sam Lee", role="Developer", initials="SL")
+        source_team.members.append(member)
+        sprint = db.get(Sprint, sprint_id)
+        sprint.team_members.append(member)
+        db.add(source_team)
+        db.commit()
+        member_id = member.id
+
+    try:
+        response = client.post(
+            "/api/projects/setup",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "code": "BUSY",
+                "name": "Busy Member Project",
+                "team_name": "New Delivery Team",
+                "existing_member_ids": [str(member_id)],
+            },
+        )
+
+        assert response.status_code == 409
+        assert "assigned to another project's stories or sprints" in response.json()["detail"]
+        projects = client.get("/api/projects").json()
+        assert all(project["code"] != "BUSY" for project in projects)
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_project_setup_requires_at_least_one_existing_or_new_member():
+    client, _, _, engine = build_client()
+    token = create_access_token("admin", "Admin")
+    try:
+        response = client.post(
+            "/api/projects/setup",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "code": "EMPTY",
+                "name": "Empty Team Project",
+                "team_name": "Empty Team",
+            },
+        )
+        assert response.status_code == 422
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_add_sprint_resource_moves_available_workspace_member_and_adjusts_capacity():
+    client, project_id, sprint_id, engine = build_client()
+    token = create_access_token("admin", "Admin")
+    with Session(engine) as db:
+        source_project = db.scalar(select(Project).where(Project.code == "ATC"))
+        source_team = Team(project_id=source_project.id, name="Platform", short_name="Platform")
+        target_team = Team(project_id=project_id, name="Delivery", short_name="Delivery")
+        member = TeamMember(name="Sam Lee", role="Developer", initials="SL")
+        source_team.members.append(member)
+        db.add_all([source_team, target_team])
+        db.commit()
+        member_id = member.id
+        target_team_id = target_team.id
+
+    try:
+        response = client.post(
+            f"/api/sprints/{sprint_id}/resources/add",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "team_id": str(target_team_id),
+                "member_id": str(member_id),
+                "capacity_points_to_add": 5,
+            },
+        )
+
+        assert response.status_code == 201
+        sprint = response.json()
+        assert sprint["capacity_points"] == 47
+        assert [resource["id"] for resource in sprint["resources"]] == [str(member_id)]
+        assert sprint["resources"][0]["name"] == "Sam Lee"
+        with Session(engine) as db:
+            assert db.get(TeamMember, member_id).team_id == target_team_id
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_add_sprint_resource_can_create_new_project_member_and_requires_admin():
+    client, project_id, sprint_id, engine = build_client()
+    token = create_access_token("admin", "Admin")
+    user_token = create_access_token("member", "Developer")
+    payload = {
+        "team_name": "New Delivery",
+        "name": "Priya Shah",
+        "role": "Backend Developer",
+        "capacity_points_to_add": 4,
+    }
+    try:
+        denied = client.post(
+            f"/api/sprints/{sprint_id}/resources/add",
+            headers={"Authorization": f"Bearer {user_token}"},
+            json=payload,
+        )
+        assert denied.status_code == 403
+
+        response = client.post(
+            f"/api/sprints/{sprint_id}/resources/add",
+            headers={"Authorization": f"Bearer {token}"},
+            json=payload,
+        )
+        assert response.status_code == 201
+        sprint = response.json()
+        assert sprint["capacity_points"] == 46
+        assert [(resource["name"], resource["role"], resource["initials"]) for resource in sprint["resources"]] == [
+            ("Priya Shah", "Backend Developer", "PS"),
+        ]
+        teams = client.get("/api/teams").json()
+        created_team = next(team for team in teams if team["name"] == "New Delivery")
+        assert created_team["project_id"] == str(project_id)
+        assert created_team["members"][0]["id"] == sprint["resources"][0]["id"]
+    finally:
+        client.close()
+        engine.dispose()
 
 
 def test_current_sprint_defaults_to_northstar_not_global_latest():
@@ -229,6 +459,88 @@ def test_project_sprint_story_crud_endpoints_work():
 
         delete_project = client.delete(f"/api/projects/{project_uuid}")
         assert delete_project.status_code == 204
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_backlog_story_can_be_assigned_to_and_removed_from_project_sprint():
+    client, project_id, sprint_id, engine = build_client()
+    try:
+        create_response = client.post(
+            "/api/stories",
+            json={
+                "project_id": str(project_id),
+                "title": "Project backlog story",
+                "priority": "High",
+                "points": 5,
+                "owner_initials": "SM",
+            },
+        )
+        assert create_response.status_code == 201
+        story = create_response.json()
+        remove_from_sprint = client.put(
+            f"/api/stories/{story['id']}",
+            json={"sprint_id": None},
+        )
+        assert remove_from_sprint.status_code == 200
+        story = remove_from_sprint.json()
+        assert story["sprint_id"] is None
+
+        assign_response = client.put(
+            f"/api/stories/{story['id']}",
+            json={"sprint_id": str(sprint_id)},
+        )
+        assert assign_response.status_code == 200
+        assert assign_response.json()["sprint_id"] == str(sprint_id)
+        sprint_response = client.get(f"/api/sprints/{sprint_id}")
+        assert story["id"] in [item["id"] for item in sprint_response.json()["stories"]]
+
+        unassign_response = client.put(
+            f"/api/stories/{story['id']}",
+            json={"sprint_id": None},
+        )
+        assert unassign_response.status_code == 200
+        assert unassign_response.json()["sprint_id"] is None
+        sprint_response = client.get(f"/api/sprints/{sprint_id}")
+        assert story["id"] not in [item["id"] for item in sprint_response.json()["stories"]]
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_backlog_story_cannot_be_assigned_to_another_projects_sprint():
+    client, project_id, _, engine = build_client()
+    with Session(engine) as db:
+        other_project = db.scalar(select(Project).where(Project.code == "ATC"))
+        other_sprint = Sprint(
+            project_id=other_project.id,
+            name="Other Project Sprint",
+            start_date=date.today(),
+            end_date=date.today() + timedelta(days=13),
+            capacity_points=20,
+            goal="Test project boundary",
+        )
+        db.add(other_sprint)
+        db.commit()
+        other_sprint_id = other_sprint.id
+    try:
+        story_response = client.post(
+            "/api/stories",
+            json={
+                "project_id": str(project_id),
+                "title": "Project scoped story",
+                "priority": "Medium",
+                "points": 3,
+                "owner_initials": "SM",
+            },
+        )
+        response = client.put(
+            f"/api/stories/{story_response.json()['id']}",
+            json={"sprint_id": str(other_sprint_id)},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Story sprint must belong to the same project"
     finally:
         client.close()
         engine.dispose()

@@ -1,7 +1,7 @@
 from datetime import date
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models import MemberStatus, Priority, StoryStatus
 
@@ -41,6 +41,7 @@ class StoryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     key: str
+    sprint_id: UUID | None = None
     title: str
     story_type: str
     priority: Priority
@@ -67,6 +68,7 @@ class StoryCreate(BaseModel):
 
 
 class StoryUpdate(BaseModel):
+    sprint_id: UUID | None = None
     title: str | None = Field(default=None, min_length=3, max_length=240)
     story_type: str | None = Field(default=None, min_length=2, max_length=50)
     priority: Priority | None = None
@@ -110,6 +112,62 @@ class ProjectResponse(BaseModel):
     description: str
 
 
+class ProjectSetupMember(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    role: str = Field(min_length=2, max_length=120)
+
+    @field_validator("name", "role")
+    @classmethod
+    def normalize_required_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 2:
+            raise ValueError("Must contain at least two non-whitespace characters")
+        return normalized
+
+
+class ProjectSetupCreate(BaseModel):
+    code: str = Field(min_length=2, max_length=20)
+    name: str = Field(min_length=2, max_length=120)
+    description: str = Field(default="", max_length=2000)
+    team_name: str = Field(min_length=2, max_length=100)
+    members: list[ProjectSetupMember] = Field(default_factory=list, max_length=30)
+    existing_member_ids: list[UUID] = Field(default_factory=list, max_length=30)
+
+    @model_validator(mode="after")
+    def require_team_members(self):
+        if not self.members and not self.existing_member_ids:
+            raise ValueError("Add at least one new or existing team member")
+        if len(set(self.existing_member_ids)) != len(self.existing_member_ids):
+            raise ValueError("Existing team members cannot be selected more than once")
+        return self
+
+    @field_validator("code")
+    @classmethod
+    def normalize_code(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if len(normalized) < 2:
+            raise ValueError("Project code must contain at least two non-whitespace characters")
+        return normalized
+
+    @field_validator("name", "team_name")
+    @classmethod
+    def normalize_required_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 2:
+            raise ValueError("Must contain at least two non-whitespace characters")
+        return normalized
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str) -> str:
+        return value.strip()
+
+
+class ProjectSetupResponse(BaseModel):
+    project: ProjectResponse
+    team: TeamResponse
+
+
 class SprintCreate(BaseModel):
     project_id: UUID | None = None
     name: str = Field(min_length=2, max_length=80)
@@ -133,6 +191,41 @@ class SprintUpdate(BaseModel):
 
 class SprintResourceAssignment(BaseModel):
     member_ids: list[UUID] = Field(max_length=100)
+
+
+class SprintResourceAdd(BaseModel):
+    team_id: UUID | None = None
+    team_name: str | None = Field(default=None, min_length=2, max_length=100)
+    member_id: UUID | None = None
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    role: str | None = Field(default=None, min_length=2, max_length=120)
+    initials: str | None = Field(default=None, min_length=1, max_length=5)
+    capacity_points_to_add: int = Field(default=3, ge=0, le=5000)
+
+    @model_validator(mode="after")
+    def validate_member_input(self):
+        if (self.team_id is None) == (self.team_name is None):
+            raise ValueError("Provide either an existing team ID or a new team name")
+        if self.team_name is not None:
+            self.team_name = self.team_name.strip()
+            if len(self.team_name) < 2:
+                raise ValueError("Team name must contain at least two non-whitespace characters")
+        if self.member_id is None and (not self.name or not self.role):
+            raise ValueError("Provide an existing member ID or a new member name and role")
+        if self.member_id is not None and (self.name is not None or self.role is not None or self.initials is not None):
+            raise ValueError("New member details cannot be combined with an existing member ID")
+        for field in ("name", "role"):
+            value = getattr(self, field)
+            if value is not None:
+                normalized = value.strip()
+                if len(normalized) < 2:
+                    raise ValueError(f"{field.capitalize()} must contain at least two non-whitespace characters")
+                setattr(self, field, normalized)
+        if self.initials is not None:
+            self.initials = self.initials.strip().upper()
+            if not self.initials:
+                raise ValueError("Initials cannot be blank")
+        return self
 
 
 class TeamMemberAssignment(BaseModel):

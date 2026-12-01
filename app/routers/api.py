@@ -1,6 +1,6 @@
 import hashlib
 import re
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -19,7 +19,7 @@ from app.auth import create_access_token, verify_password
 from app.cache import invalidate_cache, read_cache, write_cache
 from app.config import get_settings
 from app.db import get_db
-from app.models import Impediment, KnowledgeChunk, KnowledgeDocument, Priority, Project, Sprint, Story, StoryStatus, Team, TeamMember, User
+from app.models import Impediment, KnowledgeChunk, KnowledgeDocument, MemberStatus, Priority, Project, Sprint, Story, StoryStatus, Team, TeamMember, User
 from app.planning import PlanningGenerationError, answer_question, calculate_resource_plan, generate_stories
 from app.rag import chunk_text, retrieve_chunks
 from app.security import current_claims, require_admin
@@ -34,6 +34,8 @@ from app.schemas import (
     PlannedStory,
     ProjectCreate,
     ProjectResponse,
+    ProjectSetupCreate,
+    ProjectSetupResponse,
     ProjectUpdate,
     ProjectReportResponse,
     RAGQueryRequest,
@@ -42,6 +44,7 @@ from app.schemas import (
     RequirementPlanSaveRequest,
     ResourcePlan,
     SprintCreate,
+    SprintResourceAdd,
     SprintResourceAssignment,
     SprintResponse,
     SprintSummaryResponse,
@@ -145,6 +148,98 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> Pro
     db.refresh(project)
     invalidate_cache("orbit:projects")
     return project
+
+
+@router.post(
+    "/projects/setup",
+    response_model=ProjectSetupResponse,
+    status_code=201,
+    dependencies=[Depends(require_admin)],
+)
+def setup_project(payload: ProjectSetupCreate, db: Session = Depends(get_db)) -> ProjectSetupResponse:
+    if db.scalar(select(Project).where(Project.code == payload.code)):
+        raise HTTPException(status_code=409, detail="Project code already exists")
+
+    existing_members = list(
+        db.scalars(
+            select(TeamMember)
+            .where(TeamMember.id.in_(payload.existing_member_ids))
+            .options(joinedload(TeamMember.team))
+        ).unique()
+    ) if payload.existing_member_ids else []
+    if len(existing_members) != len(payload.existing_member_ids):
+        raise HTTPException(status_code=404, detail="One or more selected workspace members could not be found")
+    if any(member.status != MemberStatus.available for member in existing_members):
+        raise HTTPException(status_code=409, detail="Only available workspace members can be added to this project")
+
+    project = Project(
+        code=payload.code,
+        name=payload.name.strip(),
+        description=payload.description.strip(),
+    )
+    db.add(project)
+    db.flush()
+
+    team = Team(
+        project_id=project.id,
+        name=payload.team_name.strip(),
+        short_name=payload.team_name.strip()[:50],
+    )
+    team.members.extend(existing_members)
+    for member in payload.members:
+        initials = "".join(part[0] for part in member.name.split()[:2]).upper()[:5]
+        team.members.append(
+            TeamMember(
+                name=member.name.strip(),
+                role=member.role.strip(),
+                initials=initials,
+                status=MemberStatus.available,
+            )
+        )
+    db.add(team)
+    db.flush()
+    db.add(
+        Sprint(
+            project_id=project.id,
+            name="Sprint 1",
+            start_date=date.today(),
+            end_date=date.today() + timedelta(days=13),
+            capacity_points=max(3, len(team.members) * 3),
+            goal=f"Deliver the first increment for {project.name}"[:240],
+        )
+    )
+
+    assigned_story = db.scalar(
+        select(Story.id)
+        .where(
+            Story.assigned_member_id.in_(payload.existing_member_ids),
+            Story.project_id != project.id,
+        )
+        .limit(1)
+    ) if payload.existing_member_ids else None
+    assigned_sprint = db.scalar(
+        select(Sprint.id)
+        .join(Sprint.team_members)
+        .where(
+            TeamMember.id.in_(payload.existing_member_ids),
+            Sprint.project_id != project.id,
+        )
+        .limit(1)
+    ) if payload.existing_member_ids else None
+    if assigned_story or assigned_sprint:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A selected member is assigned to another project's stories or sprints. Unassign them before moving.",
+        )
+
+    result = ProjectSetupResponse(
+        project=ProjectResponse.model_validate(project),
+        team=TeamResponse.model_validate(team),
+    )
+    db.commit()
+    invalidate_cache("orbit:projects", "orbit:teams")
+    return result
 
 
 @router.put("/projects/{project_id}", response_model=ProjectResponse)
@@ -485,6 +580,102 @@ def assign_sprint_resources(
     return sprint
 
 
+@router.post(
+    "/sprints/{sprint_id}/resources/add",
+    response_model=SprintResponse,
+    status_code=201,
+    dependencies=[Depends(require_admin)],
+)
+def add_sprint_resource(
+    sprint_id: UUID,
+    payload: SprintResourceAdd,
+    db: Session = Depends(get_db),
+) -> Sprint:
+    sprint = db.scalar(
+        select(Sprint)
+        .options(
+            joinedload(Sprint.project),
+            joinedload(Sprint.stories).joinedload(Story.assignee),
+            joinedload(Sprint.impediments),
+            joinedload(Sprint.team_members),
+        )
+        .where(Sprint.id == sprint_id)
+    )
+    if not sprint:
+        raise HTTPException(status_code=404, detail="Sprint not found")
+    if payload.team_id:
+        team = db.scalar(
+            select(Team).where(
+                Team.id == payload.team_id,
+                Team.project_id == sprint.project_id,
+            )
+        )
+        if not team:
+            raise HTTPException(status_code=404, detail="Destination team not found for this sprint's project")
+    else:
+        team_name = payload.team_name or ""
+        team = Team(
+            project_id=sprint.project_id,
+            name=team_name,
+            short_name=team_name[:50],
+        )
+        db.add(team)
+        db.flush()
+
+    if payload.member_id:
+        member = db.get(TeamMember, payload.member_id)
+        if not member:
+            raise HTTPException(status_code=404, detail="Workspace member not found")
+        if member.status != MemberStatus.available:
+            raise HTTPException(status_code=409, detail="Only available workspace members can be added")
+        if any(assigned_member.id == member.id for assigned_member in sprint.team_members):
+            raise HTTPException(status_code=409, detail="This member is already allocated to the sprint")
+        assigned_story = db.scalar(
+            select(Story.id)
+            .where(
+                Story.assigned_member_id == member.id,
+                Story.project_id != sprint.project_id,
+            )
+            .limit(1)
+        )
+        assigned_sprint = db.scalar(
+            select(Sprint.id)
+            .join(Sprint.team_members)
+            .where(
+                TeamMember.id == member.id,
+                Sprint.project_id != sprint.project_id,
+            )
+            .limit(1)
+        )
+        if assigned_story or assigned_sprint:
+            raise HTTPException(
+                status_code=409,
+                detail="This member is assigned to another project's stories or sprints. Clear those assignments before moving them.",
+            )
+        member.team_id = team.id
+    else:
+        name = payload.name or ""
+        initials = payload.initials or "".join(part[0] for part in name.split()[:2]).upper()[:5]
+        member = TeamMember(
+            team_id=team.id,
+            name=name,
+            role=payload.role or "",
+            initials=initials,
+            status=MemberStatus.available,
+        )
+        db.add(member)
+
+    sprint.team_members.append(member)
+    next_capacity = sprint.capacity_points + payload.capacity_points_to_add
+    if next_capacity > 5000:
+        raise HTTPException(status_code=422, detail="Sprint capacity cannot exceed 5000 points")
+    sprint.capacity_points = next_capacity
+    db.commit()
+    db.refresh(sprint)
+    invalidate_cache("orbit:teams", "orbit:sprints:current")
+    return sprint
+
+
 @router.get("/stories", response_model=list[StoryResponse])
 def list_stories(db: Session = Depends(get_db)) -> list[Story]:
     cached = read_cache("orbit:stories")
@@ -556,6 +747,26 @@ def update_story(story_id: UUID, payload: StoryUpdate, db: Session = Depends(get
     if not story:
         raise HTTPException(status_code=404, detail="Story not found")
     data = payload.model_dump(exclude_unset=True)
+    if "sprint_id" in data:
+        sprint_id = data.pop("sprint_id")
+        sprint = db.get(Sprint, sprint_id) if sprint_id else None
+        if sprint_id and (not sprint or sprint.project_id != story.project_id):
+            raise HTTPException(status_code=422, detail="Story sprint must belong to the same project")
+        story.sprint_id = sprint.id if sprint else None
+        if not sprint:
+            story.assigned_member_id = None
+        elif story.assigned_member_id:
+            is_sprint_member = db.scalar(
+                select(TeamMember.id)
+                .join(Team)
+                .where(
+                    TeamMember.id == story.assigned_member_id,
+                    Team.project_id == story.project_id,
+                    TeamMember.sprints.any(Sprint.id == sprint.id),
+                )
+            )
+            if not is_sprint_member:
+                story.assigned_member_id = None
     if "assigned_member_id" in data:
         assignee_id = data.pop("assigned_member_id")
         sprint = db.get(Sprint, story.sprint_id) if story.sprint_id else None
