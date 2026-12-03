@@ -12,8 +12,8 @@ This config targets a small free demo, not a production-grade service. Free inst
 
    Copy its pooled PostgreSQL connection string for `DATABASE_URL`.
 2. **API:** In Render, create a Blueprint from this repository and select `render.yaml`. Set `DATABASE_URL`, `CORS_ORIGINS`, `REDIS_URL`, and `AI_API_KEY` when prompted. Render generates `JWT_SECRET`. The blueprint runs Alembic then starts Uvicorn; the free instance may sleep.
-3. **Frontend:** Import the frontend repository into Vercel. Set `VITE_API_URL` to `https://<render-service>.onrender.com/api`. `vercel.json` configures the Vite build and SPA fallback.
-4. Once Vercel gives the frontend URL, set Render's `CORS_ORIGINS` to that exact origin and redeploy the API.
+3. **Frontend:** Import the frontend repository into Netlify. The checked-in `netlify.toml` configures `npm run build`, publishes `dist`, and routes SPA paths to `index.html`. Set `VITE_API_URL` to `https://<render-service>.onrender.com/api` in the Netlify site environment variables.
+4. Once Netlify gives the frontend URL, set Render's `CORS_ORIGINS` to that exact origin and redeploy the API.
 5. In Render, use `https://<render-service>.onrender.com/api/health` to check API health.
 
 Use an embedding model that returns exactly 1536 dimensions. Do not set `AI_EMBEDDING_MODEL=local-hash-128` in production. Provider calls send requirements text to the configured AI provider; check its privacy and billing terms first.
