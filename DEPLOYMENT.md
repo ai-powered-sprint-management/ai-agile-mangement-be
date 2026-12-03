@@ -11,16 +11,16 @@ This config targets a small free demo, not a production-grade service. Free inst
    ```
 
    Copy its pooled PostgreSQL connection string for `DATABASE_URL`.
-2. **API:** In Render, create a Blueprint from this repository and select `render.yaml`. Set `DATABASE_URL`, `CORS_ORIGINS`, `REDIS_URL`, and `AI_API_KEY` when prompted. Render generates `JWT_SECRET`. The blueprint runs Alembic then starts Uvicorn; the free instance may sleep.
+2. **API:** In Render, create a Blueprint from this repository and select `render.yaml`. Set `DATABASE_URL` and `CORS_ORIGINS` when prompted. Render generates `JWT_SECRET`. The blueprint runs Alembic then starts Uvicorn; the free instance may sleep. Redis and AI credentials are optional for startup; without Redis the app uses its process-local cache, and AI planning/RAG calls need a valid provider key set later as `AI_API_KEY`.
 3. **Frontend:** Import the frontend repository into Netlify. The checked-in `netlify.toml` configures `npm run build`, publishes `dist`, and routes SPA paths to `index.html`. Set `VITE_API_URL` to `https://<render-service>.onrender.com/api` in the Netlify site environment variables.
 4. Once Netlify gives the frontend URL, set Render's `CORS_ORIGINS` to that exact origin and redeploy the API.
 5. In Render, use `https://<render-service>.onrender.com/api/health` to check API health.
 
-Use an embedding model that returns exactly 1536 dimensions. Do not set `AI_EMBEDDING_MODEL=local-hash-128` in production. Provider calls send requirements text to the configured AI provider; check its privacy and billing terms first.
+Use an embedding model that returns exactly 1536 dimensions. Do not set `AI_EMBEDDING_MODEL=local-hash-128` in production. AI planning and RAG require a compatible `AI_API_KEY`; provider calls send requirements text to the configured AI provider, and may incur costs. Check provider privacy and billing terms before use.
 
 ## First Admin
 
-After the database migrations have run, create the initial Admin from a trusted terminal connected to the same database. Do not run `python -m app.seed` in production.
+After the database migrations have run, create the initial Admin from a trusted terminal connected to the same database. If the `NSP` sample workspace is missing, this command creates the starter workspace and sample sprint records. Do not run `python -m app.seed` in production.
 
 PowerShell:
 

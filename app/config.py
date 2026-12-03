@@ -29,10 +29,8 @@ class Settings(BaseSettings):
             raise ValueError("Production requires a unique JWT_SECRET of at least 32 characters.")
         if not self.database_url.startswith(("postgresql://", "postgresql+")):
             raise ValueError("Production DATABASE_URL must use PostgreSQL.")
-        if not self.ai_api_key:
-            raise ValueError("Production requires AI_API_KEY.")
         if self.ai_embedding_model == "local-hash-128":
-            raise ValueError("Production requires a semantic AI_EMBEDDING_MODEL.")
+            raise ValueError("Production AI_EMBEDDING_MODEL must be a semantic embedding model.")
         if not self.cors_origin_list or "*" in self.cors_origin_list:
             raise ValueError("Production CORS_ORIGINS must list explicit trusted origins.")
         return self

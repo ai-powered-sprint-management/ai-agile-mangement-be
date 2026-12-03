@@ -5,7 +5,8 @@ from sqlalchemy import select
 from app.auth import hash_password
 from app.config import get_settings
 from app.db import SessionLocal
-from app.models import User
+from app.models import Project, User
+from app.seed import _create_initial_project
 
 
 def main() -> None:
@@ -27,6 +28,8 @@ def main() -> None:
     with SessionLocal() as db:
         if db.scalar(select(User.id).where(User.username == username)):
             raise ValueError(f"User {username!r} already exists.")
+        if not db.scalar(select(Project.id).where(Project.code == "NSP")):
+            _create_initial_project(db)
         db.add(
             User(
                 username=username,
