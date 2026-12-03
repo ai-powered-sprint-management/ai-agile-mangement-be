@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.auth import hash_password
+from app.config import get_settings
 from app.db import SessionLocal
 from app.models import (
     KnowledgeChunk,
@@ -611,6 +612,8 @@ def _seed_project(db: Session, profile: dict[str, object]) -> tuple[int, int]:
 
 
 def seed_database(db: Session) -> None:
+    if get_settings().app_env.lower() == "production":
+        raise RuntimeError("Demo seed data and fixed development accounts are disabled in production.")
     tester = db.scalar(select(User).where(User.username == "tester"))
     suraj = db.scalar(select(User).where(User.username == "suraj"))
     if not tester:

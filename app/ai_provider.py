@@ -1,8 +1,12 @@
 import json
+import math
+from math import isfinite
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from app.config import get_settings
+
+EMBEDDING_DIMENSIONS = 1536
 
 
 class AIProviderError(RuntimeError):
@@ -58,6 +62,13 @@ def complete_chat(messages: list[dict[str, str]], json_mode: bool = False) -> st
 
 def embed_texts(texts: list[str]) -> tuple[list[list[float]], str]:
     settings = get_settings()
+    if getattr(settings, "app_env", "development").lower() == "production" and (
+        not settings.ai_api_key or settings.ai_embedding_model == "local-hash-128"
+    ):
+        raise AIProviderError(
+            "Production requires a configured semantic embedding provider; "
+            "the local hashed-token fallback is disabled."
+        )
     if not settings.ai_api_key or settings.ai_embedding_model == "local-hash-128":
         from app.rag import LOCAL_EMBEDDING_MODEL, local_embed_text
 
@@ -70,13 +81,28 @@ def embed_texts(texts: list[str]) -> tuple[list[list[float]], str]:
     try:
         rows = sorted(result["data"], key=lambda row: row["index"])
         vectors = [row["embedding"] for row in rows]
-    except (KeyError, TypeError) as error:
+    except (KeyError, TypeError, IndexError) as error:
         raise AIProviderError("AI provider response did not contain embeddings.") from error
     if len(vectors) != len(texts) or any(
-        not isinstance(vector, list)
-        or not vector
-        or any(not isinstance(value, (int, float)) for value in vector)
+        not isinstance(vector, list) or len(vector) != EMBEDDING_DIMENSIONS
         for vector in vectors
     ):
-        raise AIProviderError("AI provider returned malformed embeddings.")
-    return [[float(value) for value in vector] for vector in vectors], settings.ai_embedding_model
+        raise AIProviderError(
+            f"AI provider must return one finite {EMBEDDING_DIMENSIONS}-dimension "
+            "embedding per input."
+        )
+    normalized_vectors = []
+    for vector in vectors:
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in vector):
+            raise AIProviderError("AI provider returned a non-numeric embedding value.")
+        try:
+            values = [float(value) for value in vector]
+        except (OverflowError, ValueError) as error:
+            raise AIProviderError("AI provider returned an invalid embedding value.") from error
+        if any(not isfinite(value) for value in values):
+            raise AIProviderError("AI provider returned a non-finite embedding value.")
+        norm = math.hypot(*values)
+        if norm == 0:
+            raise AIProviderError("AI provider returned a zero-valued embedding.")
+        normalized_vectors.append([value / norm for value in values])
+    return normalized_vectors, settings.ai_embedding_model

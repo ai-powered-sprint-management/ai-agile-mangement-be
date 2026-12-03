@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +20,22 @@ class Settings(BaseSettings):
     local_storage_dir: Path = Path(__file__).resolve().parent.parent / "local-storage"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> "Settings":
+        if self.app_env.lower() != "production":
+            return self
+        if len(self.jwt_secret) < 32 or self.jwt_secret == "change-this-development-secret":
+            raise ValueError("Production requires a unique JWT_SECRET of at least 32 characters.")
+        if not self.database_url.startswith(("postgresql://", "postgresql+")):
+            raise ValueError("Production DATABASE_URL must use PostgreSQL.")
+        if not self.ai_api_key:
+            raise ValueError("Production requires AI_API_KEY.")
+        if self.ai_embedding_model == "local-hash-128":
+            raise ValueError("Production requires a semantic AI_EMBEDDING_MODEL.")
+        if not self.cors_origin_list or "*" in self.cors_origin_list:
+            raise ValueError("Production CORS_ORIGINS must list explicit trusted origins.")
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

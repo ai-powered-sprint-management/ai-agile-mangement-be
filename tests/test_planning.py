@@ -162,13 +162,17 @@ def test_embeddings_use_local_fallback_when_provider_key_is_missing(monkeypatch)
     monkeypatch.setattr(
         ai_provider,
         "get_settings",
-        lambda: SimpleNamespace(ai_api_key="", ai_embedding_model="unused"),
+        lambda: SimpleNamespace(
+            app_env="development",
+            ai_api_key="",
+            ai_embedding_model="unused",
+        ),
     )
 
     vectors, model = ai_provider.embed_texts(["A sprint requirement"])
 
     assert model == "local-hash-128"
-    assert len(vectors[0]) == 128
+    assert len(vectors[0]) == 1536
 
 
 def test_embeddings_can_use_local_fallback_with_provider_key(monkeypatch):
@@ -176,6 +180,7 @@ def test_embeddings_can_use_local_fallback_with_provider_key(monkeypatch):
         ai_provider,
         "get_settings",
         lambda: SimpleNamespace(
+            app_env="development",
             ai_api_key="gemini-test-key",
             ai_embedding_model="local-hash-128",
         ),
@@ -189,7 +194,7 @@ def test_embeddings_can_use_local_fallback_with_provider_key(monkeypatch):
     vectors, model = ai_provider.embed_texts(["A sprint requirement"])
 
     assert model == "local-hash-128"
-    assert len(vectors[0]) == 128
+    assert len(vectors[0]) == 1536
 
 
 def test_chat_completion_uses_configured_gemini_endpoint(monkeypatch):
@@ -234,3 +239,69 @@ def test_provider_explains_missing_api_key(monkeypatch):
 
     with pytest.raises(ai_provider.AIProviderError, match="AI_API_KEY"):
         ai_provider._post("chat/completions", {})
+
+
+def test_embeddings_reject_incompatible_provider_dimensions(monkeypatch):
+    settings = SimpleNamespace(
+        app_env="development",
+        ai_api_key="provider-key",
+        ai_embedding_model="embedding-model",
+    )
+    monkeypatch.setattr(ai_provider, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        ai_provider,
+        "_post",
+        lambda *args, **kwargs: {
+            "data": [{"index": 0, "embedding": [0.1] * 1535}]
+        },
+    )
+
+    with pytest.raises(ai_provider.AIProviderError, match="1536-dimension"):
+        ai_provider.embed_texts(["A requirement"])
+
+
+def test_embeddings_reject_non_finite_provider_values(monkeypatch):
+    settings = SimpleNamespace(
+        app_env="development",
+        ai_api_key="provider-key",
+        ai_embedding_model="embedding-model",
+    )
+    monkeypatch.setattr(ai_provider, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        ai_provider,
+        "_post",
+        lambda *args, **kwargs: {
+            "data": [{"index": 0, "embedding": [float("nan")] + [0.1] * 1535}]
+        },
+    )
+
+    with pytest.raises(ai_provider.AIProviderError, match="non-finite"):
+        ai_provider.embed_texts(["A requirement"])
+
+
+@pytest.mark.parametrize(
+    ("api_key", "embedding_model"),
+    [("", "text-embedding-3-small"), ("provider-key", "local-hash-128")],
+)
+def test_production_requires_configured_semantic_embeddings(
+    monkeypatch,
+    api_key,
+    embedding_model,
+):
+    monkeypatch.setattr(
+        ai_provider,
+        "get_settings",
+        lambda: SimpleNamespace(
+            app_env="production",
+            ai_api_key=api_key,
+            ai_embedding_model=embedding_model,
+        ),
+    )
+    monkeypatch.setattr(
+        ai_provider,
+        "_post",
+        lambda *args, **kwargs: pytest.fail("Invalid production config must fail closed"),
+    )
+
+    with pytest.raises(ai_provider.AIProviderError, match="local hashed-token fallback"):
+        ai_provider.embed_texts(["A requirement"])

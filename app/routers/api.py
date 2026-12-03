@@ -58,7 +58,8 @@ from app.schemas import (
     TeamResponse,
 )
 
-router = APIRouter(prefix="/api")
+public_router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", dependencies=[Depends(current_claims)])
 
 
 def extract_docx_requirements(content: bytes) -> str:
@@ -102,17 +103,17 @@ def store_requirement_file(
     return f"local-storage/{project_id}/{filename}"
 
 
-@router.get("/health")
+@public_router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.get("/metrics")
+@router.get("/metrics", dependencies=[Depends(require_admin)])
 def metrics() -> dict[str, float | int]:
     return snapshot()
 
 
-@router.post("/auth/login", response_model=LoginResponse)
+@public_router.post("/auth/login", response_model=LoginResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
     user = db.scalar(select(User).where(User.username == payload.user_id))
     if not user or not verify_password(payload.password, user.password_hash):
@@ -138,7 +139,7 @@ def list_projects(db: Session = Depends(get_db)) -> list[Project]:
     return projects
 
 
-@router.post("/projects", response_model=ProjectResponse, status_code=201)
+@router.post("/projects", response_model=ProjectResponse, status_code=201, dependencies=[Depends(require_admin)])
 def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> Project:
     if db.scalar(select(Project).where(Project.code == payload.code)):
         raise HTTPException(status_code=409, detail="Project code already exists")
@@ -242,7 +243,7 @@ def setup_project(payload: ProjectSetupCreate, db: Session = Depends(get_db)) ->
     return result
 
 
-@router.put("/projects/{project_id}", response_model=ProjectResponse)
+@router.put("/projects/{project_id}", response_model=ProjectResponse, dependencies=[Depends(require_admin)])
 def update_project(project_id: UUID, payload: ProjectUpdate, db: Session = Depends(get_db)) -> Project:
     project = db.get(Project, project_id)
     if not project:
@@ -257,7 +258,7 @@ def update_project(project_id: UUID, payload: ProjectUpdate, db: Session = Depen
     return project
 
 
-@router.delete("/projects/{project_id}", status_code=204)
+@router.delete("/projects/{project_id}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_project(project_id: UUID, db: Session = Depends(get_db)) -> None:
     project = db.get(Project, project_id)
     if not project:
@@ -428,7 +429,7 @@ def project_report(project_id: UUID, db: Session = Depends(get_db)) -> dict[str,
     }
 
 
-@router.post("/projects/{project_id}/sprints", response_model=SprintResponse, status_code=201)
+@router.post("/projects/{project_id}/sprints", response_model=SprintResponse, status_code=201, dependencies=[Depends(require_admin)])
 def create_sprint(project_id: UUID, payload: SprintCreate, db: Session = Depends(get_db)) -> Sprint:
     project = db.get(Project, project_id)
     if not project:
@@ -469,7 +470,7 @@ def get_sprint(sprint_id: UUID, db: Session = Depends(get_db)) -> Sprint:
     return sprint
 
 
-@router.put("/sprints/{sprint_id}", response_model=SprintResponse)
+@router.put("/sprints/{sprint_id}", response_model=SprintResponse, dependencies=[Depends(require_admin)])
 def update_sprint(sprint_id: UUID, payload: SprintUpdate, db: Session = Depends(get_db)) -> Sprint:
     sprint = db.get(Sprint, sprint_id)
     if not sprint:
@@ -488,7 +489,7 @@ def update_sprint(sprint_id: UUID, payload: SprintUpdate, db: Session = Depends(
     return sprint
 
 
-@router.delete("/sprints/{sprint_id}", status_code=204)
+@router.delete("/sprints/{sprint_id}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_sprint(sprint_id: UUID, db: Session = Depends(get_db)) -> None:
     sprint = db.get(Sprint, sprint_id)
     if not sprint:
@@ -498,7 +499,7 @@ def delete_sprint(sprint_id: UUID, db: Session = Depends(get_db)) -> None:
     invalidate_cache("orbit:sprints:current", "orbit:stories")
 
 
-@router.post("/sprints/{sprint_id}/impediments", response_model=ImpedimentResponse, status_code=201)
+@router.post("/sprints/{sprint_id}/impediments", response_model=ImpedimentResponse, status_code=201, dependencies=[Depends(require_admin)])
 def create_impediment(
     sprint_id: UUID,
     payload: ImpedimentCreate,
@@ -517,7 +518,7 @@ def create_impediment(
     return impediment
 
 
-@router.put("/impediments/{impediment_id}", response_model=ImpedimentResponse)
+@router.put("/impediments/{impediment_id}", response_model=ImpedimentResponse, dependencies=[Depends(require_admin)])
 def update_impediment(
     impediment_id: UUID,
     payload: ImpedimentUpdate,
@@ -533,7 +534,7 @@ def update_impediment(
     return impediment
 
 
-@router.delete("/impediments/{impediment_id}", status_code=204)
+@router.delete("/impediments/{impediment_id}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_impediment(impediment_id: UUID, db: Session = Depends(get_db)) -> None:
     impediment = db.get(Impediment, impediment_id)
     if not impediment:
@@ -542,7 +543,7 @@ def delete_impediment(impediment_id: UUID, db: Session = Depends(get_db)) -> Non
     db.commit()
 
 
-@router.put("/sprints/{sprint_id}/resources", response_model=SprintResponse)
+@router.put("/sprints/{sprint_id}/resources", response_model=SprintResponse, dependencies=[Depends(require_admin)])
 def assign_sprint_resources(
     sprint_id: UUID,
     payload: SprintResourceAssignment,
@@ -700,7 +701,7 @@ def get_story(story_id: UUID, db: Session = Depends(get_db)) -> Story:
     return story
 
 
-@router.post("/stories", response_model=StoryResponse, status_code=201)
+@router.post("/stories", response_model=StoryResponse, status_code=201, dependencies=[Depends(require_admin)])
 def create_story(payload: StoryCreate, db: Session = Depends(get_db)) -> Story:
     project = db.get(Project, payload.project_id) if payload.project_id else db.scalar(select(Project).where(Project.code == "NSP"))
     if not project:
@@ -741,7 +742,7 @@ def create_story(payload: StoryCreate, db: Session = Depends(get_db)) -> Story:
     return story
 
 
-@router.put("/stories/{story_id}", response_model=StoryResponse)
+@router.put("/stories/{story_id}", response_model=StoryResponse, dependencies=[Depends(require_admin)])
 def update_story(story_id: UUID, payload: StoryUpdate, db: Session = Depends(get_db)) -> Story:
     story = db.get(Story, story_id)
     if not story:
@@ -801,7 +802,7 @@ def _sprint_member(db: Session, sprint: Sprint, member_id: UUID) -> TeamMember:
     return member
 
 
-@router.delete("/stories/{story_id}", status_code=204)
+@router.delete("/stories/{story_id}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_story(story_id: UUID, db: Session = Depends(get_db)) -> None:
     story = db.get(Story, story_id)
     if not story:
@@ -942,7 +943,7 @@ def rag_query(
     return RAGQueryResponse(status="complete", answer=answer, confidence="grounded" if matches else "unavailable", sources=sources, recommendations=[])
 
 
-@router.post("/planning/from-document", response_model=RequirementPlanResponse)
+@router.post("/planning/from-document", response_model=RequirementPlanResponse, dependencies=[Depends(require_admin)])
 async def plan_from_document(
     project_id: UUID = Form(...),
     due_date: date = Form(...),
@@ -1045,7 +1046,7 @@ async def plan_from_document(
     )
 
 
-@router.post("/planning/stories", response_model=list[StoryResponse], status_code=201)
+@router.post("/planning/stories", response_model=list[StoryResponse], status_code=201, dependencies=[Depends(require_admin)])
 def save_planned_stories(
     payload: RequirementPlanSaveRequest,
     db: Session = Depends(get_db),

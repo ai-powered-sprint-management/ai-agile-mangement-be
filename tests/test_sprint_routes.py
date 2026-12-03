@@ -85,7 +85,9 @@ def build_client():
             session.close()
 
     app.dependency_overrides[get_db] = override_get_db
-    return TestClient(app), northstar_id, sprint_id, engine
+    client = TestClient(app)
+    client.headers["Authorization"] = f"Bearer {create_access_token('admin', 'Admin')}"
+    return client, northstar_id, sprint_id, engine
 
 
 def test_project_setup_creates_project_team_and_members_for_admin():
@@ -135,11 +137,30 @@ def test_project_setup_requires_admin_access():
         "members": [{"name": "Priya Shah", "role": "Developer"}],
     }
     try:
+        client.headers.pop("Authorization")
         assert client.post("/api/projects/setup", json=payload).status_code == 401
         response = client.post(
             "/api/projects/setup",
             headers={"Authorization": f"Bearer {user_token}"},
             json=payload,
+        )
+        assert response.status_code == 403
+    finally:
+        client.close()
+        engine.dispose()
+
+
+def test_api_requires_login_and_limits_writes_to_admins():
+    client, _, _, engine = build_client()
+    try:
+        client.headers.pop("Authorization")
+        assert client.get("/api/projects").status_code == 401
+
+        client.headers["Authorization"] = f"Bearer {create_access_token('tester', 'Tester')}"
+        assert client.get("/api/projects").status_code == 200
+        response = client.post(
+            "/api/projects",
+            json={"code": "TEST", "name": "Test Project"},
         )
         assert response.status_code == 403
     finally:

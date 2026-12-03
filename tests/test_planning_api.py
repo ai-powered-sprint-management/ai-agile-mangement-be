@@ -70,7 +70,7 @@ def build_test_client(db, authenticated=True):
     app.include_router(api.router)
     app.dependency_overrides[get_db] = lambda: db
     if authenticated:
-        app.dependency_overrides[current_claims] = lambda: {"username": "tester", "role": "Tester"}
+        app.dependency_overrides[current_claims] = lambda: {"username": "admin", "role": "Admin"}
     return TestClient(app)
 
 

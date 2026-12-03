@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.ai_provider import embed_texts
+from app.ai_provider import EMBEDDING_DIMENSIONS, embed_texts
 from app.models import KnowledgeChunk, KnowledgeDocument
 
-DIMENSIONS = 128
+DIMENSIONS = EMBEDDING_DIMENSIONS
 LOCAL_EMBEDDING_MODEL = "local-hash-128"
 
 
@@ -62,16 +62,26 @@ def retrieve_chunks(
 ) -> list[RetrievalMatch]:
     query_vectors, embedding_model = embed_texts([question])
     query_vector = query_vectors[0]
-    statement = (
-        select(KnowledgeChunk, KnowledgeDocument)
-        .join(KnowledgeDocument)
-        .where(
-            KnowledgeChunk.embedding.is_not(None),
-            KnowledgeChunk.embedding_model == embedding_model,
-        )
+    statement = select(KnowledgeChunk, KnowledgeDocument).join(KnowledgeDocument).where(
+        KnowledgeChunk.embedding.is_not(None),
+        KnowledgeChunk.embedding_model == embedding_model,
     )
     if project_id:
         statement = statement.where(KnowledgeDocument.project_id == project_id)
+    bind = getattr(db, "bind", None)
+    if bind is not None and bind.dialect.name == "postgresql":
+        statement = statement.order_by(
+            KnowledgeChunk.embedding.cosine_distance(query_vector)
+        ).limit(limit)
+        matches = []
+        for chunk, document in db.execute(statement):
+            vector = chunk.embedding or []
+            similarity = sum(left * right for left, right in zip(query_vector, vector))
+            if similarity > 0:
+                matches.append(
+                    RetrievalMatch(document.title, document.source_uri, chunk.content, similarity)
+                )
+        return matches
     matches = []
     for chunk, document in db.execute(statement):
         vector = chunk.embedding or []
