@@ -10,7 +10,7 @@ This config targets a small free demo, not a production-grade service. Free inst
    CREATE EXTENSION IF NOT EXISTS vector;
    ```
 
-   Copy its pooled PostgreSQL connection string for `DATABASE_URL`.
+   Copy its pooled PostgreSQL connection string for `DATABASE_URL`; the backend automatically selects the installed psycopg 3 driver for standard `postgresql://` URLs.
 2. **API:** In Render, create a Blueprint from this repository and select `render.yaml`. The `.python-version` file pins the runtime to Python 3.11 for the pinned dependencies. Set `DATABASE_URL` and `CORS_ORIGINS` when prompted. Render generates `JWT_SECRET`. The blueprint runs Alembic then starts Uvicorn; the free instance may sleep. Redis and AI credentials are optional for startup; without Redis the app uses its process-local cache, and AI planning/RAG calls need a valid provider key set later as `AI_API_KEY`.
 3. **Frontend:** Import the frontend repository into Netlify. The checked-in `netlify.toml` configures `npm run build`, publishes `dist`, and routes SPA paths to `index.html`. Set `VITE_API_URL` to `https://<render-service>.onrender.com/api` in the Netlify site environment variables.
 4. Once Netlify gives the frontend URL, set Render's `CORS_ORIGINS` to that exact origin and redeploy the API.
